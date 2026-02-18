@@ -11,13 +11,13 @@
 | 영역 | 확정 | 선택 이유 |
 |------|------|-----------|
 | **Backend** | **FastAPI** | 비동기(async) 기본 지원, SSE 스트리밍, 자동 API 문서 |
-| **DB** | **MariaDB** | 기존 경험 활용, Docker 컨테이너로 운영 |
-| **ORM** | **SQLAlchemy 2.0 + Alembic** | MariaDB 완벽 지원, async 호환 |
+| **DB** | **TiDB Cloud Starter** | MySQL 호환, 프리티어 5GiB+50M RU/월, 신용카드 불필요 |
+| **ORM** | **SQLAlchemy 2.0 + Alembic** | TiDB MySQL 호환, async 지원 |
 | **Frontend** | **React + Tailwind CSS** | AI가 코드 생성, 완성도 높은 UI (직접 코딩 최소화) |
 | **LLM (기본)** | **Google Gemini Flash** | 최저 비용 ($0.075/1M 토큰), 무료 쿼터 제공 |
 | **LLM (확장)** | **GPT-4o-mini / Claude Haiku** | 멀티 모델 지원으로 사용자 선택 가능 |
 | **배포 (Frontend)** | **Cloudflare Pages** | 무료, 글로벌 CDN, GitHub 연동 자동 빌드 |
-| **배포 (Backend)** | **별도 서버 (Railway / Fly.io / VPS)** | Cloudflare Workers의 Python 제한으로 분리 배포 |
+| **배포 (Backend)** | **Koyeb** | 무료 Web Service 1개, Docker 배포, GitHub 연동 |
 
 ### 배포 아키텍처
 
@@ -30,9 +30,96 @@
        │
        │  API 호출 (HTTPS)
        ▼
-[Backend 서버]      ← FastAPI + MariaDB (Docker)
-  Railway / Fly.io     또는 Oracle Cloud 무료 VPS
-  또는 자체 VPS
+[Koyeb]             ← FastAPI Docker 컨테이너
+  (백엔드)            0.1 vCPU / 512MB RAM
+  Free Web Service    1시간 무활동 시 scale-to-zero
+       │
+       │  TLS 필수 (포트 4000)
+       ▼
+[TiDB Cloud Starter] ← MySQL 호환 서버리스 DB
+  (데이터베이스)        5GiB 스토리지, 50M RU/월 무료
+```
+
+---
+
+## ⚠️ Koyeb + TiDB 프리티어 핵심 주의사항
+
+### Koyeb 무료 플랜 제약
+
+| 항목 | 내용 |
+|------|------|
+| **스펙** | 0.1 vCPU / 512MB RAM / ephemeral 2GB SSD |
+| **인스턴스 수** | 조직당 Web Service 1개만 무료 |
+| **Scale-to-zero** | 1시간 무활동 시 자동으로 종료됨 (비활성화 불가) |
+| **Cold start** | 종료 후 첫 요청 시 1~5초 지연 (Light Sleep은 유료) |
+| **영구 스토리지** | 없음 — 재배포 시 로컬 파일 전부 소멸 (외부 DB 필수) |
+| **신용카드** | 등록 필수 (초과 사용 시 과금, 무료 범위 내 사용 시 청구 없음) |
+| **배포 방식** | GitHub 연동 자동 빌드 또는 Docker 레지스트리 직접 지정 |
+| **지원 리전** | Frankfurt(fra) 또는 Washington D.C.(was) 중 택1 |
+
+> **Cold start 실전 대응:** 무료 플랜에서는 scale-to-zero를 막을 수 없다. 첫 요청 지연(1~5초)은 사이드 프로젝트 수준에서 허용 가능. 단, 프론트엔드에서 로딩 스피너를 보여주는 UX 처리를 반드시 추가할 것.
+
+### TiDB Cloud Starter 제약
+
+| 항목 | 내용 |
+|------|------|
+| **스토리지** | Row 5GiB + Columnar 5GiB |
+| **RU (Request Units)** | 월 50M RU 무료 (2 읽기 배치 = 1 RU, 2 쓰기 = 1 RU) |
+| **포트** | **4000** (MySQL 기본 3306 아님 — 반드시 변경) |
+| **TLS** | 필수 (TLS 1.2/1.3만 허용, 비TLS 연결 거부) |
+| **접속 유저명** | `<prefix>.root` 형식 (예: `abc123.root`) |
+| **신용카드** | 첫 클러스터는 불필요 (5개까지 무료) |
+| **연결 idle timeout** | 30분 이상 유휴 연결 강제 종료 → `pool_recycle=1800` 필수 |
+| **RU 소진 시** | 즉시 연결 차단 (월 리셋까지 사용 불가), 무료 클러스터는 pay-as-you-go 없음 |
+| **쿼터 초과 방지** | 세션 저장 로직에서 불필요한 DB 쓰기 최소화 |
+
+### TiDB 연결 설정 변경 필수 사항
+
+`backend/app/config.py`의 `DATABASE_URL`을 다음과 같이 수정해야 함:
+
+```python
+# 기존 (MariaDB 로컬)
+f"mysql+aiomysql://{user}:{password}@{host}:3306/{db}?charset=utf8mb4"
+
+# 변경 후 (TiDB Cloud — SSL 필수, 포트 4000)
+# connect_args로 SSL 컨텍스트를 별도 전달 (URL 파라미터로는 aiomysql SSL 동작 불안정)
+```
+
+**`backend/app/db/database.py`에 SSL 설정 추가 예시:**
+```python
+import ssl
+
+ssl_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+ssl_ctx.check_hostname = False
+ssl_ctx.verify_mode = ssl.CERT_REQUIRED
+ssl_ctx.load_verify_locations(cafile="/etc/ssl/certs/ca-certificates.crt")
+
+engine = create_async_engine(
+    settings.DATABASE_URL,          # host:4000으로 변경 필요
+    connect_args={"ssl": ssl_ctx},
+    pool_recycle=1800,              # TiDB 30분 idle 종료 대응
+    pool_pre_ping=True,             # 죽은 연결 미리 감지
+    pool_size=5,
+    max_overflow=10,
+)
+```
+
+**Alembic 동기 URL도 SSL 파라미터 추가:**
+```
+mysql+pymysql://prefix.root:password@host:4000/db?ssl_ca=/etc/ssl/certs/ca-certificates.crt&ssl_verify_cert=true
+```
+
+### 환경 변수 변경 내용
+
+`.env` 및 Koyeb 환경 변수에 다음 항목 추가/수정:
+
+```bash
+# 기존 MariaDB → TiDB로 교체
+DB_HOST=gateway01.<region>.prod.aws.tidbcloud.com   # TiDB 콘솔에서 확인
+DB_PORT=4000                                         # 반드시 4000
+DB_NAME=prompt_optimizer
+DB_USER=<prefix>.root                                # TiDB 콘솔에서 확인
+DB_PASSWORD=<TiDB 생성 비밀번호>
 ```
 
 ---
@@ -53,15 +140,19 @@
 | CORS 설정 | 기초 | ☐ | React(Cloudflare) ↔ FastAPI 크로스 도메인 |
 | httpx (비동기 HTTP 클라이언트) | 기초 | ☐ | LLM API 호출용 |
 
-### 🗄️ Database — MariaDB
+### 🗄️ Database — TiDB Cloud Starter
 
 | 항목 | 필요 수준 | 상태 | 비고 |
 |------|-----------|------|------|
-| MariaDB Docker 컨테이너 설정 | 기초 | ☐ | docker-compose로 관리 |
-| 테이블 설계 (users, sessions, templates) | 중급 | ☐ | 아래 ERD 참고 |
-| 인덱싱 전략 | 기초 | ☐ | user_id, created_at 기본 인덱스 |
-| JSON 컬럼 활용 | 기초 | ☐ | selected_options 등 유연한 데이터 |
-| 커넥션 풀링 | 기초 | ☐ | SQLAlchemy pool_size 설정 |
+| TiDB Cloud 클러스터 생성 | 기초 | ☐ | 신용카드 없이 무료 가입 가능 |
+| 연결 정보 확인 (host/port/user) | 기초 | ☐ | TiDB 콘솔 Connect 탭에서 확인 |
+| TLS SSL 컨텍스트 설정 | 중급 | ☐ | aiomysql connect_args로 전달 |
+| 포트 4000으로 변경 | 기초 | ☐ | MySQL 기본 3306과 다름 |
+| pool_recycle=1800 설정 | 기초 | ☐ | TiDB 30분 idle 연결 강제 종료 대응 |
+| pool_pre_ping=True 설정 | 기초 | ☐ | 죽은 커넥션 미리 탐지 |
+| Alembic 마이그레이션 TiDB 적용 | 중급 | ☐ | pymysql+SSL URL로 적용 |
+| 테이블 설계 (sessions, templates) | 중급 | ☐ | ERD 참고, MySQL 8.0 호환 문법 |
+| JSON 컬럼 활용 | 기초 | ☐ | TiDB MySQL 8.0 호환, JSON 타입 지원 |
 | 문자셋 utf8mb4 설정 | 기초 | ☐ | 한국어/이모지 완벽 지원 |
 
 ### 🎨 Frontend — React + Tailwind CSS
@@ -90,16 +181,21 @@
 | LLM 추상화 레이어 설계 | 중급 | ☐ | 모델 교체가 쉬운 인터페이스 |
 | 스트리밍 응답 처리 | 중급 | ☐ | 각 LLM API 스트림 방식 통일 |
 
-### 🛠️ DevOps / 배포 — Cloudflare + 백엔드 서버
+### 🛠️ DevOps / 배포 — Cloudflare + Koyeb + TiDB
 
 | 항목 | 필요 수준 | 상태 | 비고 |
 |------|-----------|------|------|
-| Docker & Docker Compose | 기초 | ☐ | 로컬 개발 (FastAPI + MariaDB) |
+| Docker & Docker Compose | 기초 | ☐ | 로컬 개발 (FastAPI + 로컬 MariaDB) |
 | Git & GitHub | 기초 | ☐ | 버전 관리 + 자동 배포 트리거 |
 | Cloudflare Pages 설정 | 기초 | ☐ | GitHub 연동, 자동 빌드/배포 |
 | Cloudflare DNS 설정 | 기초 | ☐ | 커스텀 도메인 연결 |
-| Backend 서버 배포 | 기초 | ☐ | Railway / Fly.io / VPS 중 택1 |
-| 환경 변수 관리 (프로덕션) | 기초 | ☐ | 배포 환경별 분리 |
+| Koyeb 가입 + 신용카드 등록 | 기초 | ☐ | 등록 필수 (무료 범위 내 청구 없음) |
+| Koyeb Web Service 배포 | 기초 | ☐ | GitHub 연동 → Dockerfile 빌드 자동화 |
+| Koyeb 환경 변수 설정 | 기초 | ☐ | TiDB 접속 정보, Gemini API 키 등 |
+| TiDB Cloud 가입 + 클러스터 생성 | 기초 | ☐ | 신용카드 불필요, 무료 클러스터 |
+| TiDB 연결 코드 수정 | 중급 | ☐ | 포트 4000 + SSL + pool 설정 |
+| Alembic을 TiDB에 적용 | 중급 | ☐ | pymysql+SSL URL로 마이그레이션 실행 |
+| 환경 변수 관리 (프로덕션) | 기초 | ☐ | 로컬(.env) vs Koyeb(대시보드) 분리 |
 | GitHub Actions (CI/CD) | 선택 | ☐ | 자동 테스트 + 배포 파이프라인 |
 
 ---
@@ -259,12 +355,18 @@ prompt-optimizer/
 
 **목표:** 서비스 런칭
 
+- [ ] TiDB Cloud Starter 클러스터 생성 (무료, 신용카드 불필요)
+- [ ] TiDB 연결 코드 수정 (포트 4000, SSL, pool_recycle=1800)
+- [ ] Alembic 마이그레이션 TiDB에 적용
+- [ ] Koyeb 가입 + 신용카드 등록 (무료 범위 내 청구 없음)
+- [ ] Koyeb Web Service 생성 → GitHub 연동 → Dockerfile 빌드
+- [ ] Koyeb 환경 변수 설정 (TiDB 접속 정보, API 키 등)
 - [ ] Frontend → Cloudflare Pages 프로덕션 배포 (GitHub 자동 빌드)
-- [ ] Backend → Railway / Fly.io / VPS 배포 (Docker)
 - [ ] Cloudflare DNS → 커스텀 도메인 연결
-- [ ] HTTPS (Cloudflare 자동 + Backend 별도 설정)
-- [ ] 환경 변수 프로덕션 분리
-- [ ] 모니터링 (로그, 에러 추적)
+- [ ] CORS 설정 업데이트 (Cloudflare Pages 도메인 추가)
+- [ ] Cold start UX 처리 (프론트 로딩 스피너)
+- [ ] 환경 변수 프로덕션 분리 (로컬 .env vs Koyeb 대시보드)
+- [ ] 모니터링 (Koyeb 로그, 에러 추적)
 - [ ] Cloudflare Web Analytics 연동
 - [ ] 랜딩 페이지 + 서비스 소개
 
@@ -295,10 +397,12 @@ prompt-optimizer/
 | GPT-4o-mini (확장) | $0~10 | 사용자 선택 시에만 과금 |
 | Claude Haiku (확장) | $0~10 | 사용자 선택 시에만 과금 |
 | Cloudflare Pages | **$0** | 무료 플랜 충분 |
-| Backend 서버 | $0~7 | Railway 무료 / Oracle Cloud 무료 |
+| Koyeb (Backend) | **$0** | 무료 Web Service 1개 (신용카드 등록 필요) |
+| TiDB Cloud Starter | **$0** | 5GiB + 50M RU/월 무료 (신용카드 불필요) |
 | 도메인 | ~$12/년 | Cloudflare Registrar 최저가 |
-| MariaDB | **$0** | Backend 서버 내 Docker |
 | **합계** | **$0~15/월** | 초기 거의 무료로 시작 가능 |
+
+> **주의:** Koyeb은 신용카드 등록 필수이나 무료 범위 내에서 사용 시 실제 청구 없음. TiDB는 월 RU 50M 초과 시 즉시 연결 차단 (무료 클러스터는 추가 과금 없이 차단만 됨).
 
 ---
 

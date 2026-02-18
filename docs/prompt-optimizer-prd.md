@@ -349,14 +349,14 @@
 | 영역 | 기술 | 비고 |
 |------|------|------|
 | Backend | FastAPI (Python) | 비동기 + SSE 스트리밍 |
-| DB | MariaDB | Docker 컨테이너 |
-| ORM | SQLAlchemy 2.0 + Alembic | 비동기 지원 |
+| DB | TiDB Cloud Starter | MySQL 8.0 호환, 프리티어 5GiB + 50M RU/월 |
+| ORM | SQLAlchemy 2.0 + Alembic | TiDB MySQL 호환, async 지원 |
 | Frontend | React + Tailwind CSS | AI 코드 생성 활용 |
 | 빌드 도구 | Vite | 빠른 빌드 |
 | LLM (기본) | Google Gemini Flash | 최저 비용, 무료 쿼터 |
 | LLM (확장) | GPT-4o-mini / Claude Haiku | Phase 4에서 추가 |
 | 배포 (FE) | Cloudflare Pages | 무료, CDN, 자동 빌드 |
-| 배포 (BE) | Railway / Fly.io / VPS | Docker 기반 |
+| 배포 (BE) | Koyeb | 무료 Web Service 1개, Docker 기반 |
 | 광고 | Google AdSense | 무료 서비스 수익화 |
 
 ### 5.2 시스템 아키텍처
@@ -375,34 +375,33 @@
 └──────────┬───────────┘
            │ API 호출 (HTTPS)
            ▼
-┌──────────────────────────────────────────┐
-│  Backend 서버 (Railway / Fly.io / VPS)   │
-│  ┌────────────────────────────────────┐  │
-│  │  FastAPI                           │  │
-│  │  ├── /api/v1/generate (SSE)       │  │
-│  │  ├── /api/v1/templates            │  │
-│  │  └── /health                      │  │
-│  │                                    │  │
-│  │  Services                          │  │
-│  │  ├── prompt_engine.py             │  │
-│  │  │   (메타 프롬프트 조합)          │  │
-│  │  └── llm/                         │  │
-│  │      ├── base.py (추상 인터페이스) │  │
-│  │      └── gemini.py (기본 모델)    │  │
-│  └────────────────────────────────────┘  │
-│  ┌────────────────────────────────────┐  │
-│  │  MariaDB (Docker)                  │  │
-│  │  - prompt_templates (템플릿)       │  │
-│  │  - prompt_sessions (생성 로그)     │  │
-│  └────────────────────────────────────┘  │
-└──────────────────────────────────────────┘
-           │
-           │ API 호출
-           ▼
-┌──────────────────────┐
-│  Google Gemini API   │
-│  (LLM 프롬프트 생성) │
-└──────────────────────┘
+┌──────────────────────────────────────────────────────┐
+│  Koyeb (Free Web Service)                            │
+│  0.1 vCPU / 512MB RAM / scale-to-zero (1hr idle)    │
+│  ┌────────────────────────────────────┐              │
+│  │  FastAPI (Docker)                  │              │
+│  │  ├── /api/v1/generate (SSE)       │              │
+│  │  ├── /api/v1/templates            │              │
+│  │  └── /health                      │              │
+│  │                                    │              │
+│  │  Services                          │              │
+│  │  ├── prompt_engine.py             │              │
+│  │  │   (메타 프롬프트 조합)          │              │
+│  │  └── llm/                         │              │
+│  │      ├── base.py (추상 인터페이스) │              │
+│  │      └── gemini.py (기본 모델)    │              │
+│  └────────────────────────────────────┘              │
+└───────────────────────┬──────────────────────────────┘
+                        │ TLS 필수 (포트 4000)
+                        ▼
+┌──────────────────────────────────────────────────────┐
+│  TiDB Cloud Starter (Free Tier)                      │
+│  MySQL 8.0 호환 / 5GiB / 50M RU 월                   │
+│  - prompt_templates (템플릿)                          │
+│  - prompt_sessions (생성 로그)                        │
+└──────────────────────────────────────────────────────┘
+
+Koyeb → Google Gemini API (LLM 프롬프트 생성)
 ```
 
 ### 5.3 API 설계 (MVP)

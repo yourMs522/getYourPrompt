@@ -1,0 +1,49 @@
+"""
+MariaDB 비동기 연결 및 세션 관리
+"""
+
+from sqlalchemy.ext.asyncio import (
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
+from sqlalchemy.orm import DeclarativeBase
+
+from app.config import get_settings
+
+settings = get_settings()
+
+# 비동기 엔진 생성
+engine = create_async_engine(
+    settings.DATABASE_URL,
+    echo=settings.ENVIRONMENT == "development",  # 개발 시 SQL 로그 출력
+    pool_size=10,
+    max_overflow=20,
+    pool_recycle=3600,
+)
+
+# 세션 팩토리
+async_session = async_sessionmaker(
+    engine,
+    class_=AsyncSession,
+    expire_on_commit=False,
+)
+
+
+# 모델 베이스 클래스
+class Base(DeclarativeBase):
+    pass
+
+
+# 의존성 주입용 세션 제너레이터
+async def get_db() -> AsyncSession:
+    """FastAPI Depends()에서 사용할 DB 세션"""
+    async with async_session() as session:
+        try:
+            yield session
+            await session.commit()
+        except Exception:
+            await session.rollback()
+            raise
+        finally:
+            await session.close()
